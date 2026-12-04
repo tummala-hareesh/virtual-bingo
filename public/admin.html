@@ -76,6 +76,7 @@
           <option value="remote">Remote (video call)</option>
         </select>
       </label>
+      <button class="btn secondary" id="voiceBtn" type="button"></button>
       <button class="btn secondary" id="muteBtn" type="button"></button>
     </div>
     <div id="resetWrap" style="display:none;">
@@ -474,6 +475,19 @@ Sound.bindMuteButton(muteBtn);
 document.addEventListener('click', () => Sound.unlock(), true);
 Sound.bindChip(soundChip);
 
+// Caller voice & lobby music on this device (default on for the host; turn it off here
+// when the TV page takes over, so the room hears one caller).
+let currentStatus = null;
+function updateMusic() {
+  if (currentStatus === 'lobby' && Sound.voiceOn) Sound.music.start();
+  else Sound.music.stop();
+}
+Sound.bindVoiceToggle(document.getElementById('voiceBtn'), {
+  page: 'admin',
+  defaultOn: true,
+  onChange: updateMusic,
+});
+
 let soundModeBusy = false;
 soundModeSel.addEventListener('change', async () => {
   soundModeBusy = true;
@@ -497,6 +511,8 @@ let lastSoundState = null;
 function soundsForState(state) {
   const prev = lastSoundState;
   lastSoundState = { id: state.id, status: state.status, players: (state.players || []).length };
+  currentStatus = state.status || null;
+  updateMusic();
   // Don't overwrite the picker while the host is changing it.
   if (state.soundMode && !soundModeBusy && document.activeElement !== soundModeSel) soundModeSel.value = state.soundMode;
   if (!prev || prev.id !== state.id) return; // first update or a new game: nothing to announce
@@ -568,6 +584,8 @@ document.getElementById('resetBtn').addEventListener('click', async () => {
   localStorage.removeItem('bingoAdminGameId');
   localStorage.removeItem('bingoAdminCode');
   currentJoinCode = null;
+  currentStatus = null;
+  updateMusic();
   document.getElementById('setupScreen').style.display = 'block';
   document.getElementById('lobbyScreen').style.display = 'none';
   document.getElementById('gameScreen').style.display = 'none';
@@ -595,6 +613,8 @@ document.getElementById('drawBtn').addEventListener('click', async () => {
     ball.style.animation = '';
     ball.textContent = letterFor(data.number) + '-' + data.number;
   });
+  // Spoken from the Draw tap itself, where browsers reliably allow speech.
+  if (Sound.voiceOn) Sound.callNumber(data.number);
 });
 
 // ---------- Initial load ----------

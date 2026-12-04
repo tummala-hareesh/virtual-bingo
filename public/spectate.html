@@ -297,6 +297,7 @@
 
 <button class="spec-sound-btn" id="soundChip" type="button">🔊 Tap for sound</button>
 <button class="mute-fab" id="muteBtn" type="button"></button>
+<button class="voice-toggle" id="voiceBtn" type="button"></button>
 
 <style>
   .spotlight {
@@ -324,6 +325,14 @@
     font: 700 22px/1 'Poppins', sans-serif; background: var(--yellow); color: #150e2e;
     box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
   }
+  .voice-toggle {
+    position: fixed; right: 70px; bottom: 14px; z-index: 50; height: 44px;
+    border: none; border-radius: 999px; padding: 0 16px; cursor: pointer;
+    font: 600 14px/1 Inter, system-ui, sans-serif;
+    background: rgba(255, 255, 255, 0.92); color: #150e2e;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  }
+  .voice-toggle[aria-pressed="false"] { opacity: 0.7; }
   .pulse-dot {
     width: 8px; height: 8px; border-radius: 50%;
     background: var(--teal); display: inline-block;
@@ -448,6 +457,18 @@ Sound.bindMuteButton(document.getElementById('muteBtn'));
 // A TV page is opened passively, so it needs an explicit tap before it may play sound.
 document.addEventListener('click', () => Sound.unlock(), true);
 Sound.bindChip(document.getElementById('soundChip'));
+// Caller voice & lobby music: off by default on the TV (the host laptop calls unless
+// they switch it over), so a room never hears two callers.
+let currentStatus = null;
+function updateMusic() {
+  if (currentStatus === 'lobby' && Sound.voiceOn) Sound.music.start();
+  else Sound.music.stop();
+}
+Sound.bindVoiceToggle(document.getElementById('voiceBtn'), {
+  page: 'spectate',
+  defaultOn: false,
+  onChange: updateMusic,
+});
 
 const SPOT = {
   line1: { emoji: '🎉', label: '1 Line', confetti: 120 },
@@ -499,8 +520,13 @@ function announce(state) {
     status: state.status,
     players: (state.players || []).length,
     winners: { ...(state.winners || {}) },
+    drawn: (state.drawn || []).length,
   };
+  currentStatus = state.status || null;
+  updateMusic();
   if (!prev || prev.id !== state.id || !state.status) return;
+  // New number: call it out (speech here comes from SSE, after the TV's unlock tap).
+  if (state.lastNumber && lastSeen.drawn > prev.drawn && Sound.voiceOn) Sound.callNumber(state.lastNumber);
   if (state.status === 'lobby' && lastSeen.players > prev.players) Sound.play('join');
   if (prev.status === 'lobby' && state.status === 'active') Sound.play('start');
   ['line1', 'line2', 'fullHouse'].forEach((tier) => {

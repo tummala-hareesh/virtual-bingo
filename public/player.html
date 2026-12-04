@@ -414,6 +414,7 @@ async function loadTicket() {
   }
 }
 
+let sawFirstUpdate = false;
 function connectEvents() {
   const es = new EventSource('/api/events');
   es.onmessage = (e) => {
@@ -426,6 +427,9 @@ function connectEvents() {
     checkForNewWins(state.winners);
     winners = state.winners;
     writeCache();
+    // Remote play: a ding per number (the first update only syncs, so no stale ding).
+    if (isNewDraw && sawFirstUpdate && soundMode === 'remote') Sound.play('number');
+    sawFirstUpdate = true;
     if (isNewDraw) {
       shakeBowl();
       setTimeout(() => renderHistory(), 350);
