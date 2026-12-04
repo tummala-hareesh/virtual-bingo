@@ -238,3 +238,24 @@ test('pages are served, and paths outside public/ are not', async () => {
     assert.ok(!body.includes('require(\'http\')'), `${evil} leaked server.js`);
   }
 });
+
+test('sound mode: defaults to room, can be set when opening, and changed in the lobby or game', async () => {
+  await api('POST', '/api/game/reset');
+  await api('POST', '/api/game/open');
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'room');
+
+  await api('POST', '/api/game/reset');
+  await api('POST', '/api/game/open', { soundMode: 'remote' });
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'remote');
+
+  const set = await api('POST', '/api/game/sound-mode', { soundMode: 'room' });
+  assert.equal(set.status, 200);
+  assert.equal(set.json.state.soundMode, 'room');
+
+  assert.equal((await api('POST', '/api/game/sound-mode', { soundMode: 'loud' })).status, 400);
+  await api('POST', '/api/game/open', { soundMode: 'party' });
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'room', 'unknown mode falls back to room');
+
+  await api('POST', '/api/game/reset');
+  assert.equal((await api('POST', '/api/game/sound-mode', { soundMode: 'room' })).status, 400, 'no game');
+});

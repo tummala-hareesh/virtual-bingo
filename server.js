@@ -77,7 +77,11 @@ function generateJoinCode() {
 }
 
 // ---------- Game logic ----------
-function openLobby() {
+// Who plays sounds: 'room' (everyone in one place; host/TV are the speakers) or
+// 'remote' (players on a video call; every phone plays the sounds).
+const SOUND_MODES = ['room', 'remote'];
+
+function openLobby(soundMode) {
   game = {
     id: newId(),
     joinCode: generateJoinCode(),
@@ -86,6 +90,7 @@ function openLobby() {
     drawnSet: new Set(),
     winners: { line1: null, line2: null, fullHouse: null },
     status: 'lobby',
+    soundMode: SOUND_MODES.includes(soundMode) ? soundMode : 'room',
     createdAt: Date.now(),
   };
   return game;
@@ -145,6 +150,7 @@ function publicState() {
   return {
     active: game.status === 'active',
     status: game.status,
+    soundMode: game.soundMode,
     id: game.id,
     drawn: game.drawn,
     lastNumber: game.drawn[game.drawn.length - 1] || null,
@@ -263,9 +269,27 @@ const server = http.createServer(async (req, res) => {
 
     // ----- Open lobby (Sprint B) -----
     if (pathname === '/api/game/open' && req.method === 'POST') {
-      openLobby();
+      const body = await readBody(req);
+      openLobby(body.soundMode);
       broadcast();
       sendJson(res, 200, { ok: true, joinCode: game.joinCode, gameId: game.id });
+      return;
+    }
+
+    // ----- Change who plays sounds -----
+    if (pathname === '/api/game/sound-mode' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (!game) {
+        sendJson(res, 400, { error: 'No active game.' });
+        return;
+      }
+      if (!SOUND_MODES.includes(body.soundMode)) {
+        sendJson(res, 400, { error: 'Sound mode must be "room" or "remote".' });
+        return;
+      }
+      game.soundMode = body.soundMode;
+      broadcast();
+      sendJson(res, 200, { ok: true, state: publicState() });
       return;
     }
 
