@@ -286,7 +286,43 @@
 
 </div>
 
+<!-- Winner spotlight: takes over the TV for each new prize -->
+<div class="spotlight" id="spotlight" role="alert" aria-live="assertive">
+  <div class="spotlight-card">
+    <div class="spotlight-emoji" id="spotlightEmoji">🏆</div>
+    <div class="spotlight-tier" id="spotlightTier">Full House</div>
+    <div class="spotlight-name" id="spotlightName">Winner</div>
+  </div>
+</div>
+
+<button class="spec-sound-btn" id="soundChip" type="button">🔊 Tap for sound</button>
+<button class="mute-fab" id="muteBtn" type="button"></button>
+
 <style>
+  .spotlight {
+    position: fixed; inset: 0; z-index: 300; display: none;
+    align-items: center; justify-content: center;
+    background: radial-gradient(circle at center, rgba(255, 210, 63, 0.35), rgba(10, 6, 24, 0.92) 70%);
+    cursor: pointer;
+  }
+  .spotlight.show { display: flex; animation: overlay-fade 0.25s ease; }
+  .spotlight-card { text-align: center; animation: celebrate-pop 0.6s cubic-bezier(.34,1.56,.64,1); }
+  .spotlight-emoji { font-size: clamp(80px, 14vw, 180px); line-height: 1; }
+  .spotlight-tier {
+    font-family: 'Poppins', sans-serif; font-weight: 800; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--yellow); font-size: clamp(24px, 4vw, 56px); margin-top: 12px;
+  }
+  .spotlight-name {
+    font-family: 'Poppins', sans-serif; font-weight: 800; color: #fff;
+    font-size: clamp(48px, 9vw, 140px); line-height: 1.05; margin-top: 8px;
+    text-shadow: 0 6px 30px rgba(255, 61, 129, 0.6);
+  }
+  .spec-sound-btn {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 250;
+    border: none; border-radius: 999px; padding: 18px 32px; cursor: pointer;
+    font: 700 22px/1 'Poppins', sans-serif; background: var(--yellow); color: #150e2e;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+  }
   .pulse-dot {
     width: 8px; height: 8px; border-radius: 50%;
     background: var(--teal); display: inline-block;
@@ -298,6 +334,7 @@
   }
 </style>
 
+<script src="/sounds.js"></script>
 <script>
 const LETTERS = { B: [1,15], I: [16,30], N: [31,45], G: [46,60], O: [61,75] };
 function letterFor(n) {
@@ -405,13 +442,81 @@ function renderState(state) {
   existing.forEach(el => el.remove());
 }
 
-const es = new EventSource('/api/events');
-es.onmessage = (e) => {
-  renderState(JSON.parse(e.data));
-};
+// ---------- Sound + winner spotlight ----------
+Sound.bindMuteButton(document.getElementById('muteBtn'));
+// A TV page is opened passively, so it needs an explicit tap before it may play sound.
+document.addEventListener('click', () => Sound.unlock(), true);
+Sound.onUnlock(() => { document.getElementById('soundChip').style.display = 'none'; });
 
-// Initial load
-fetch('/api/game/state').then(r => r.json()).then(renderState);
+const SPOT = {
+  line1: { emoji: '🎉', label: '1 Line', confetti: 120 },
+  line2: { emoji: '🎉🎉', label: '2 Lines', confetti: 160 },
+  fullHouse: { emoji: '🏆', label: 'Full House!', confetti: 260 },
+};
+const CONFETTI_COLORS = ['#FF3D81', '#FFD23F', '#00D9C0', '#FF7A3D', '#8B5CF6', '#00A8E0'];
+const spotlight = document.getElementById('spotlight');
+spotlight.addEventListener('click', () => spotlight.classList.remove('show'));
+
+function burstConfetti(count) {
+  for (let i = 0; i < count; i++) {
+    const piece = document.createElement('div');
+    piece.className = 'confetti-piece';
+    piece.style.left = Math.random() * 100 + 'vw';
+    piece.style.width = piece.style.height = (10 + Math.random() * 12) + 'px';
+    piece.style.background = CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)];
+    piece.style.zIndex = 350;
+    document.body.appendChild(piece);
+    const duration = 2200 + Math.random() * 1800;
+    piece.animate([
+      { transform: 'translateY(0) rotate(0deg)', opacity: 1 },
+      { transform: `translateY(105vh) rotate(${360 + Math.random() * 540}deg)`, opacity: 0.9 },
+    ], { duration, easing: 'ease-in', delay: Math.random() * 600 });
+    setTimeout(() => piece.remove(), duration + 700);
+  }
+}
+
+function showSpotlight(tier, name) {
+  const info = SPOT[tier];
+  if (!info) return;
+  document.getElementById('spotlightEmoji').textContent = info.emoji;
+  document.getElementById('spotlightTier').textContent = info.label;
+  document.getElementById('spotlightName').textContent = name;
+  spotlight.classList.add('show');
+  burstConfetti(info.confetti);
+  Sound.play(tier);
+  clearTimeout(window.__spotTimer);
+  window.__spotTimer = setTimeout(() => spotlight.classList.remove('show'), tier === 'fullHouse' ? 9000 : 5000);
+}
+
+// Compare each update with the last one we saw. The first update only sets the
+// baseline, so opening or refreshing the TV mid-game does not replay old wins.
+let lastSeen = null;
+function announce(state) {
+  const prev = lastSeen;
+  lastSeen = {
+    id: state.id,
+    status: state.status,
+    players: (state.players || []).length,
+    winners: { ...(state.winners || {}) },
+  };
+  if (!prev || prev.id !== state.id || !state.status) return;
+  if (state.status === 'lobby' && lastSeen.players > prev.players) Sound.play('join');
+  if (prev.status === 'lobby' && state.status === 'active') Sound.play('start');
+  ['line1', 'line2', 'fullHouse'].forEach((tier) => {
+    const before = prev.winners[tier];
+    const now = lastSeen.winners[tier];
+    if (now && (!before || before.name !== now.name)) showSpotlight(tier, now.name);
+  });
+}
+
+function handleState(state) {
+  announce(state);
+  renderState(state);
+}
+
+const es = new EventSource('/api/events');
+es.onmessage = (e) => handleState(JSON.parse(e.data));
+// The SSE stream sends the current state on connect, which sets the baseline.
 </script>
 </body>
 </html>
