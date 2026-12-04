@@ -7,4 +7,5 @@ services:
     buildCommand: echo "No build needed - zero dependencies"
     startCommand: node server.js
     healthCheckPath: /
-    autoDeploy: true
+    # Deploys come from the GitHub Actions deploy hook after `npm test` passes.
+    autoDeploy: false

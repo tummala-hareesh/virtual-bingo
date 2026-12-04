@@ -19,10 +19,13 @@ let game = null;
 // ---------- SSE client registry ----------
 const sseClients = new Set();
 
-// Keep SSE connections alive through Render's proxy (kills idle connections after ~90s)
-setInterval(() => {
-  for (const res of sseClients) res.write(': ping\n\n');
-}, 30000);
+// Keep SSE connections alive through Render's proxy (kills idle connections after ~90s).
+// Started from startServer() so tests can load this module without a timer keeping them alive.
+function startHeartbeat() {
+  return setInterval(() => {
+    for (const res of sseClients) res.write(': ping\n\n');
+  }, 30000);
+}
 
 function broadcast() {
   const payload = `data: ${JSON.stringify(publicState())}\n\n`;
@@ -410,6 +413,11 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, { error: 'Player not found.' });
         return;
       }
+      const inGrid = (n) => Number.isInteger(n) && n >= 0 && n <= 4;
+      if (!inGrid(row) || !inGrid(col)) {
+        sendJson(res, 400, { error: 'Row and column must be whole numbers from 0 to 4.' });
+        return;
+      }
       const value = player.ticket[row][col];
       const key = `${row}-${col}`;
       if (value === 'FREE') {
@@ -475,15 +483,25 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  const ip = lanAddress();
-  console.log('');
-  console.log('  🎉  Virtual Bingo is running!');
-  console.log('');
-  console.log(`  Admin (host this device):   http://${ip}:${PORT}/admin`);
-  console.log(`  Players (same Wi-Fi):       http://${ip}:${PORT}/join`);
-  console.log('');
-  console.log('  Open the Admin link above in YOUR browser to create the game.');
-  console.log('  Share the QR code shown there with everyone else.');
-  console.log('');
-});
+function startServer() {
+  startHeartbeat();
+  server.listen(PORT, () => {
+    const ip = lanAddress();
+    console.log('');
+    console.log('  🎉  Virtual Bingo is running!');
+    console.log('');
+    console.log(`  Admin (host this device):   http://${ip}:${PORT}/admin`);
+    console.log(`  Players (same Wi-Fi):       http://${ip}:${PORT}/join`);
+    console.log('');
+    console.log('  Open the Admin link above in YOUR browser to create the game.');
+    console.log('  Share the QR code shown there with everyone else.');
+    console.log('');
+  });
+}
+
+// Run the server only when started directly (node server.js), not when required by tests.
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = { server, generateTicket, countCompleteLines, isFullHouse };
