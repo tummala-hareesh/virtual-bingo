@@ -7,7 +7,7 @@ const vm = require('vm');
 
 const SRC = fs.readFileSync(path.join(__dirname, '..', 'public', 'sounds.js'), 'utf8');
 
-function load({ withAudio = true, store = {}, blockStorage = false } = {}) {
+function load({ withAudio = true, store = {}, blockStorage = false, speech = null } = {}) {
   const started = [];
   const contexts = [];
   class FakeParam {
@@ -72,10 +72,66 @@ function load({ withAudio = true, store = {}, blockStorage = false } = {}) {
     navigator: { vibrate: (p) => vibrations.push(p) },
     console: { warn() {} },
   };
+  // Fake timers: tests fire them by hand with clock.run().
+  const timers = new Map();
+  let nextTimer = 1;
+  const add = (fn, ms, every) => {
+    const id = nextTimer++;
+    timers.set(id, { fn, ms, every });
+    return id;
+  };
+  window.setTimeout = (fn, ms) => add(fn, ms, false);
+  window.setInterval = (fn, ms) => add(fn, ms, true);
+  window.clearTimeout = window.clearInterval = (id) => timers.delete(id);
+  const clock = {
+    get pending() {
+      return timers.size;
+    },
+    run() {
+      for (const [id, t] of [...timers]) {
+        if (!t.every) timers.delete(id);
+        t.fn();
+      }
+    },
+  };
   if (withAudio) window.AudioContext = FakeAudioContext;
+  if (speech) {
+    window.speechSynthesis = speech.synth;
+    window.SpeechSynthesisUtterance = speech.Utterance;
+  }
   window.window = window;
   vm.runInNewContext(SRC, window);
-  return { Sound: window.Sound, started, store, vibrations, contexts };
+  return { Sound: window.Sound, started, store, vibrations, contexts, clock };
+}
+
+// A stub speechSynthesis. `starts: false` simulates a browser that silently never speaks.
+function fakeSpeech({ starts = true, voices = [] } = {}) {
+  const spoken = [];
+  let cancelled = 0;
+  class Utterance {
+    constructor(text) {
+      this.text = text;
+    }
+  }
+  const synth = {
+    getVoices: () => voices,
+    addEventListener() {},
+    speak(u) {
+      spoken.push(u);
+      if (starts && u.onstart) u.onstart();
+    },
+    cancel() {
+      cancelled++;
+    },
+  };
+  return {
+    synth,
+    Utterance,
+    spoken,
+    get cancelled() {
+      return cancelled;
+    },
+  };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -175,4 +231,124 @@ test('browsers without Web Audio get a silent no-op, not an error', async () => 
   await Sound.unlock();
   Sound.play('line1');
   assert.equal(Sound.unlocked, false);
+});
+
+test('callText says the letter, a pause, then the number', () => {
+  const { Sound } = load();
+  assert.equal(Sound.callText(7), 'B, 7');
+  assert.equal(Sound.callText(16), 'I, 16');
+  assert.equal(Sound.callText(42), 'N, 42');
+  assert.equal(Sound.callText(60), 'G, 60');
+  assert.equal(Sound.callText(75), 'O, 75');
+});
+
+test('the caller voice speaks the number with an English voice, no ding when speech starts', async () => {
+  const speech = fakeSpeech({
+    voices: [
+      { lang: 'fr-FR', name: 'Amelie' },
+      { lang: 'en-GB', name: 'Daniel' },
+    ],
+  });
+  const { Sound, started, clock } = load({ speech });
+  await Sound.unlock();
+  const before = started.length;
+  Sound.callNumber(7);
+  assert.equal(speech.spoken.length, 1);
+  assert.equal(speech.spoken[0].text, 'B, 7');
+  assert.equal(speech.spoken[0].voice.name, 'Daniel');
+  clock.run();
+  assert.equal(started.length, before, 'no fallback ding');
+});
+
+test('speech that never starts falls back to the number ding after 1 s', async () => {
+  const speech = fakeSpeech({ starts: false });
+  const { Sound, started, clock } = load({ speech });
+  await Sound.unlock();
+  const before = started.length;
+  Sound.say('B, 7');
+  assert.equal(started.length, before, 'waits for onstart first');
+  clock.run();
+  assert.ok(started.length > before, 'ding played');
+  assert.ok(speech.cancelled > 0, 'stuck speech is cancelled');
+  const after = started.length;
+  if (speech.spoken[0].onerror) speech.spoken[0].onerror({ error: 'canceled' });
+  assert.equal(started.length, after, 'only one fallback per call');
+});
+
+test('a speech error falls back to the ding right away', async () => {
+  const speech = fakeSpeech({ starts: false });
+  const { Sound, started } = load({ speech });
+  await Sound.unlock();
+  const before = started.length;
+  Sound.say('N, 42');
+  speech.spoken[0].onerror({ error: 'synthesis-failed' });
+  assert.ok(started.length > before);
+});
+
+test('browsers without speechSynthesis get the ding instead', async () => {
+  const { Sound, started } = load();
+  await Sound.unlock();
+  const before = started.length;
+  Sound.callNumber(70);
+  assert.ok(started.length > before);
+});
+
+test('muted devices neither speak nor ding', async () => {
+  const speech = fakeSpeech({ starts: false });
+  const { Sound, started, clock } = load({ speech });
+  await Sound.unlock();
+  Sound.setMuted(true);
+  const before = started.length;
+  Sound.callNumber(7);
+  clock.run();
+  assert.equal(speech.spoken.length, 0);
+  assert.equal(started.length, before);
+});
+
+test('caller voice toggle: per-page default, remembered per page, labelled', () => {
+  const store = {};
+  const { Sound } = load({ store });
+  let onClick;
+  const btn = { textContent: '', title: '', setAttribute() {}, addEventListener: (t, fn) => (onClick = fn) };
+  const changes = [];
+  Sound.bindVoiceToggle(btn, { page: 'spectate', defaultOn: false, onChange: (on) => changes.push(on) });
+  assert.equal(Sound.voiceOn, false);
+  assert.match(btn.textContent, /off/i);
+  onClick();
+  assert.equal(Sound.voiceOn, true);
+  assert.match(btn.textContent, /on/i);
+  assert.deepEqual(changes, [true]);
+  assert.equal(store['bingoCallerVoice:spectate'], '1');
+  // A different page on the same browser keeps its own setting and default.
+  const admin = load({ store }).Sound;
+  admin.bindVoiceToggle({ ...btn, addEventListener() {} }, { page: 'admin', defaultOn: true });
+  assert.equal(admin.voiceOn, true);
+  // The spectate choice survives a reload.
+  const again = load({ store }).Sound;
+  again.bindVoiceToggle({ ...btn, addEventListener() {} }, { page: 'spectate', defaultOn: false });
+  assert.equal(again.voiceOn, true);
+});
+
+test('lobby music loops only while started, unlocked and unmuted', async () => {
+  const { Sound, started, clock } = load();
+  Sound.music.start();
+  assert.equal(Sound.music.playing, true);
+  clock.run();
+  assert.equal(started.length, 0, 'silent before unlock');
+  await Sound.unlock();
+  let before = started.length;
+  clock.run();
+  assert.ok(started.length > before, 'plays a bar once unlocked');
+  Sound.setMuted(true);
+  before = started.length;
+  clock.run();
+  assert.equal(started.length, before, 'muted: no new bars');
+  Sound.setMuted(false);
+  Sound.music.start(); // idempotent
+  Sound.music.stop();
+  assert.equal(Sound.music.playing, false);
+  assert.equal(clock.pending, 0, 'loop timer cleared');
+  before = started.length;
+  clock.run();
+  assert.equal(started.length, before);
 });
