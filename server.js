@@ -413,6 +413,11 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, { error: 'Player not found.' });
         return;
       }
+      const inGrid = (n) => Number.isInteger(n) && n >= 0 && n <= 4;
+      if (!inGrid(row) || !inGrid(col)) {
+        sendJson(res, 400, { error: 'Row and column must be whole numbers from 0 to 4.' });
+        return;
+      }
       const value = player.ticket[row][col];
       const key = `${row}-${col}`;
       if (value === 'FREE') {
