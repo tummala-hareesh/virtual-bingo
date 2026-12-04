@@ -1,14 +1,14 @@
 {
   "name": "virtual-bingo",
   "version": "1.0.0",
-  "description": "Real-time multiplayer bingo. Zero dependencies \u2014 runs local-network or deployed free on Render.",
+  "description": "Real-time multiplayer bingo. Zero dependencies — runs local-network or deployed free on Render.",
   "main": "server.js",
   "engines": {
     "node": ">=18"
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/"
+    "test": "node --test"
   },
   "license": "MIT"
 }
