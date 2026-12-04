@@ -238,3 +238,44 @@ test('pages are served, and paths outside public/ are not', async () => {
     assert.ok(!body.includes('require(\'http\')'), `${evil} leaked server.js`);
   }
 });
+
+test('sound mode: defaults to room, can be set when opening, and changed in the lobby or game', async () => {
+  await api('POST', '/api/game/reset');
+  await api('POST', '/api/game/open');
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'room');
+
+  await api('POST', '/api/game/reset');
+  await api('POST', '/api/game/open', { soundMode: 'remote' });
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'remote');
+
+  const set = await api('POST', '/api/game/sound-mode', { soundMode: 'room' });
+  assert.equal(set.status, 200);
+  assert.equal(set.json.state.soundMode, 'room');
+
+  assert.equal((await api('POST', '/api/game/sound-mode', { soundMode: 'loud' })).status, 400);
+  await api('POST', '/api/game/open', { soundMode: 'party' });
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'room', 'unknown mode falls back to room');
+
+  await api('POST', '/api/game/reset');
+  assert.equal((await api('POST', '/api/game/sound-mode', { soundMode: 'room' })).status, 409, 'no game');
+});
+
+test('bad or null JSON bodies never cause a 500 on open or sound-mode', async () => {
+  async function raw(path, body) {
+    const res = await fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    return res.status;
+  }
+  await api('POST', '/api/game/reset');
+  assert.equal(await raw('/api/game/open', 'null'), 200, 'open with null body still opens a lobby');
+  assert.equal(await raw('/api/game/open', '{not json'), 200, 'open with broken JSON still opens a lobby');
+  assert.equal((await api('GET', '/api/game/state')).json.soundMode, 'room');
+  await api('POST', '/api/game/open');
+  assert.equal(await raw('/api/game/sound-mode', 'null'), 400);
+  assert.equal(await raw('/api/game/sound-mode', '{not json'), 400);
+});
+
+test('names longer than 30 characters are refused (the join form already limits to 30)', async () => {
+  const code = await openLobby();
+  assert.equal((await api('POST', '/api/join', { code, name: 'x'.repeat(31) })).status, 400);
+  assert.equal((await api('POST', '/api/join', { code, name: 'y'.repeat(30) })).status, 200);
+});

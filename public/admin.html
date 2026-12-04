@@ -8,6 +8,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@700;800&family=Inter:wght@400;600;700&family=Space+Mono&display=swap" rel="stylesheet">
 <script src="/qrcode.js"></script>
+<script src="/sounds.js"></script>
 <style>
   .lobby-player {
     display: flex;
@@ -57,12 +58,26 @@
     0%, 100% { opacity: 1; transform: scale(1); }
     50% { opacity: 0.4; transform: scale(0.7); }
   }
+  .sound-controls { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-left:auto; margin-right:8px; }
+  .sound-mode { font-size:13px; display:flex; align-items:center; gap:6px; }
+  .sound-mode select { font:inherit; padding:6px 8px; border-radius:10px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <div class="topbar">
     <div class="brand"><span class="dot"></span>Virtual Bingo <span class="dim" style="font-weight:600; font-size:14px;">/ admin</span></div>
+    <div class="sound-controls">
+      <button class="btn secondary" id="soundChip" type="button">🔊 Tap for sound</button>
+      <label class="dim sound-mode" title="Same room: only this screen and the TV play sounds. Remote: every phone plays them too.">
+        Sound
+        <select id="soundMode">
+          <option value="room">Same room</option>
+          <option value="remote">Remote (video call)</option>
+        </select>
+      </label>
+      <button class="btn secondary" id="muteBtn" type="button"></button>
+    </div>
     <div id="resetWrap" style="display:none;">
       <button class="btn secondary" id="resetBtn">Start a new game</button>
     </div>
@@ -274,6 +289,7 @@ function celebrate(tier, name) {
   document.getElementById('celebrateSub').textContent = tier === 'fullHouse' ? 'Game over — tap to continue' : 'Tap anywhere to continue';
   celebrateOverlay.classList.add('show');
   burstConfetti(info.confettiCount);
+  Sound.play(tier);
   clearTimeout(window.__celebrateTimer);
   window.__celebrateTimer = setTimeout(() => celebrateOverlay.classList.remove('show'), 3400);
 }
@@ -290,7 +306,7 @@ function checkForNewWins(winners) {
   ['line1', 'line2', 'fullHouse'].forEach((tier) => {
     const prev = knownWinners[tier];
     const now = winners[tier];
-    if (now && (!prev || prev.playerId !== now.playerId)) {
+    if (now && (!prev || prev.name !== now.name)) {
       celebrate(tier, now.name);
       if (tier === 'fullHouse') showGameOver();
     }
@@ -449,8 +465,48 @@ function renderGameState(state) {
   });
 }
 
+// ---------- Sounds ----------
+const muteBtn = document.getElementById('muteBtn');
+const soundChip = document.getElementById('soundChip');
+const soundModeSel = document.getElementById('soundMode');
+Sound.bindMuteButton(muteBtn);
+// Any tap on the page unlocks audio (Open Lobby, Start, Draw, or the chip itself).
+document.addEventListener('click', () => Sound.unlock(), true);
+Sound.bindChip(soundChip);
+
+let soundModeBusy = false;
+soundModeSel.addEventListener('change', async () => {
+  soundModeBusy = true;
+  try {
+    const res = await fetch('/api/game/sound-mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ soundMode: soundModeSel.value }),
+    });
+    // 409 = no game yet, which is fine: the choice is sent when the lobby opens.
+    if (!res.ok && res.status !== 409) showToast('Could not change the sound mode.');
+  } catch {
+    showToast('Could not change the sound mode.');
+  } finally {
+    soundModeBusy = false;
+  }
+});
+
+// Play join / start sounds by comparing each update with the previous one.
+let lastSoundState = null;
+function soundsForState(state) {
+  const prev = lastSoundState;
+  lastSoundState = { id: state.id, status: state.status, players: (state.players || []).length };
+  // Don't overwrite the picker while the host is changing it.
+  if (state.soundMode && !soundModeBusy && document.activeElement !== soundModeSel) soundModeSel.value = state.soundMode;
+  if (!prev || prev.id !== state.id) return; // first update or a new game: nothing to announce
+  if (lastSoundState.players > prev.players) Sound.play('join');
+  if (prev.status === 'lobby' && state.status === 'active') Sound.play('start');
+}
+
 // ---------- SSE handler ----------
 function handleState(state) {
+  soundsForState(state);
   if (!state.active && state.status === 'lobby') {
     // In lobby: update player list
     renderLobbyPlayers(state.players || []);
@@ -472,7 +528,11 @@ document.getElementById('openLobbyBtn').addEventListener('click', async () => {
   const btn = document.getElementById('openLobbyBtn');
   btn.disabled = true;
   btn.textContent = 'Opening…';
-  const res = await fetch('/api/game/open', { method: 'POST' });
+  const res = await fetch('/api/game/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ soundMode: soundModeSel.value }),
+  });
   const data = await res.json();
   btn.disabled = false;
   btn.textContent = 'Open Lobby';

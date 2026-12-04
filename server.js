@@ -77,7 +77,11 @@ function generateJoinCode() {
 }
 
 // ---------- Game logic ----------
-function openLobby() {
+// Who plays sounds: 'room' (everyone in one place; host/TV are the speakers) or
+// 'remote' (players on a video call; every phone plays the sounds).
+const SOUND_MODES = ['room', 'remote'];
+
+function openLobby(soundMode) {
   game = {
     id: newId(),
     joinCode: generateJoinCode(),
@@ -86,6 +90,7 @@ function openLobby() {
     drawnSet: new Set(),
     winners: { line1: null, line2: null, fullHouse: null },
     status: 'lobby',
+    soundMode: SOUND_MODES.includes(soundMode) ? soundMode : 'room',
     createdAt: Date.now(),
   };
   return game;
@@ -145,6 +150,7 @@ function publicState() {
   return {
     active: game.status === 'active',
     status: game.status,
+    soundMode: game.soundMode,
     id: game.id,
     drawn: game.drawn,
     lastNumber: game.drawn[game.drawn.length - 1] || null,
@@ -228,6 +234,16 @@ function readBody(req) {
   });
 }
 
+// Optional JSON body: a missing, null or malformed body reads as {} instead of throwing.
+async function readOptionalBody(req) {
+  try {
+    const body = await readBody(req);
+    return body && typeof body === 'object' ? body : {};
+  } catch {
+    return {};
+  }
+}
+
 function sendJson(res, status, obj) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(obj));
@@ -263,9 +279,27 @@ const server = http.createServer(async (req, res) => {
 
     // ----- Open lobby (Sprint B) -----
     if (pathname === '/api/game/open' && req.method === 'POST') {
-      openLobby();
+      const body = await readOptionalBody(req);
+      openLobby(body.soundMode);
       broadcast();
       sendJson(res, 200, { ok: true, joinCode: game.joinCode, gameId: game.id });
+      return;
+    }
+
+    // ----- Change who plays sounds -----
+    if (pathname === '/api/game/sound-mode' && req.method === 'POST') {
+      const body = await readOptionalBody(req);
+      if (!game) {
+        sendJson(res, 409, { error: 'No game yet. The sound mode is sent when the lobby opens.' });
+        return;
+      }
+      if (!SOUND_MODES.includes(body.soundMode)) {
+        sendJson(res, 400, { error: `Sound mode must be one of: ${SOUND_MODES.join(', ')}.` });
+        return;
+      }
+      game.soundMode = body.soundMode;
+      broadcast();
+      sendJson(res, 200, { ok: true, state: publicState() });
       return;
     }
 
@@ -285,6 +319,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (!name) {
         sendJson(res, 400, { error: 'Please enter your name.' });
+        return;
+      }
+      if (name.length > 30) {
+        sendJson(res, 400, { error: 'Please use a name of 30 characters or fewer.' });
         return;
       }
       if (game.status !== 'lobby') {
