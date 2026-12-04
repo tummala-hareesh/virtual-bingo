@@ -5,6 +5,11 @@
 // tap handler. Until then (and while muted) every call is a silent no-op.
 (function () {
   const MUTE_KEY = 'bingoMuted';
+  // "Caller voice & music on this device", one setting per page (admin / spectate) so a
+  // laptop showing both pages can still have only one of them talk.
+  const VOICE_KEY = 'bingoCallerVoice';
+  let voicePage = 'admin';
+  let voiceDefault = true;
   let ctx = null;
   let master = null;
   const unlockListeners = [];
@@ -64,7 +69,7 @@
   }
 
   // One enveloped oscillator note. `at` is seconds from now.
-  function tone(f, at, dur, { type = 'triangle', vol = 0.6, slideTo = null } = {}) {
+  function tone(f, at, dur, { type = 'triangle', vol = 0.6, slideTo = null, dest = null } = {}) {
     const t = ctx.currentTime + at;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -75,7 +80,7 @@
     g.gain.exponentialRampToValueAtTime(vol, t + 0.015);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     osc.connect(g);
-    g.connect(master);
+    g.connect(dest || master);
     osc.start(t);
     osc.stop(t + dur + 0.05);
   }
@@ -119,6 +124,129 @@
   function muted() {
     return readStore(MUTE_KEY) === '1';
   }
+
+  function voiceOn() {
+    const v = readStore(VOICE_KEY + ':' + voicePage);
+    return v === null ? voiceDefault : v === '1';
+  }
+
+  // ---------- Caller voice (speechSynthesis) ----------
+  const LETTERS = ['B', 'I', 'N', 'G', 'O'];
+  function callText(n) {
+    return LETTERS[Math.min(4, Math.floor((n - 1) / 15))] + ', ' + n;
+  }
+
+  let voice = null;
+  let voicesWatched = false;
+  function pickVoice(synth) {
+    if (!voicesWatched && synth.addEventListener) {
+      voicesWatched = true;
+      // Voices load late in Chrome: pick again once they arrive.
+      synth.addEventListener('voiceschanged', () => (voice = null));
+    }
+    if (voice) return voice;
+    const voices = (synth.getVoices && synth.getVoices()) || [];
+    const english = voices.filter((v) => /^en\b/i.test(v.lang || ''));
+    voice = english.find((v) => v.default) || english.find((v) => /en[-_]US/i.test(v.lang)) || english[0] || null;
+    return voice;
+  }
+
+  const SPEECH_TIMEOUT_MS = 1000;
+  function say(text) {
+    if (muted()) return;
+    const synth = window.speechSynthesis;
+    const Utterance = window.SpeechSynthesisUtterance;
+    if (!synth || !Utterance) {
+      Sound.play('number');
+      return;
+    }
+    let settled = false;
+    let timer = null;
+    // Called at most once per say(): speech started (ok) or failed (ding instead).
+    const settle = (ok) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (!ok) Sound.play('number');
+    };
+    try {
+      const u = new Utterance(text);
+      u.lang = 'en-US';
+      u.rate = 0.9;
+      const v = pickVoice(synth);
+      if (v) u.voice = v;
+      u.onstart = () => settle(true);
+      u.onerror = (e) => {
+        // Cancelling an older call (the next number came in) is not a failure.
+        if (e && (e.error === 'interrupted' || e.error === 'canceled') && settled) return;
+        settle(false);
+      };
+      timer = setTimeout(() => {
+        if (settled) return;
+        try {
+          synth.cancel();
+        } catch {
+          /* ignore */
+        }
+        settle(false);
+      }, SPEECH_TIMEOUT_MS);
+      synth.cancel(); // drop a call still queued from the previous number
+      synth.speak(u);
+    } catch (e) {
+      console.warn('speech failed', e);
+      settle(false);
+    }
+  }
+
+  // ---------- Lobby music ----------
+  // A cheerful 16-step loop (C major pentatonic) over a simple bass line.
+  const TUNE = ['C5', 'E5', 'G5', 'E5', 'A5', 'G5', 'E5', 'D5', 'C5', 'D5', 'E5', 'G5', 'A5', 'G5', 'E5', 'C5'];
+  const BASS = ['C3', 'A2', 'F2', 'G2'];
+  const STEP = 0.25;
+  const LOOP_MS = TUNE.length * STEP * 1000;
+  let musicTimer = null;
+  let musicBus = null;
+
+  function playBar() {
+    if (muted() || !running()) return;
+    try {
+      if (!musicBus) {
+        musicBus = ctx.createGain();
+        musicBus.gain.value = 0.35;
+        musicBus.connect(master);
+      }
+      const dest = musicBus;
+      TUNE.forEach((n, i) => tone(freq(n), i * STEP, STEP * 0.9, { type: 'triangle', vol: 0.25, dest }));
+      BASS.forEach((n, i) => tone(freq(n), i * STEP * 4, STEP * 3.6, { type: 'sine', vol: 0.3, dest }));
+    } catch (e) {
+      console.warn('music failed', e);
+    }
+  }
+
+  const music = {
+    start() {
+      if (musicTimer) return;
+      playBar();
+      musicTimer = setInterval(playBar, LOOP_MS);
+    },
+    stop() {
+      if (musicTimer) clearInterval(musicTimer);
+      musicTimer = null;
+      // Silence notes already scheduled for the rest of this bar.
+      if (musicBus) {
+        try {
+          musicBus.gain.setValueAtTime(0.0001, ctx.currentTime);
+          if (musicBus.disconnect) musicBus.disconnect();
+        } catch {
+          /* ignore */
+        }
+        musicBus = null;
+      }
+    },
+    get playing() {
+      return !!musicTimer;
+    },
+  };
 
   const Sound = {
     // Call from inside a tap/click handler. Safe to call many times.
@@ -167,6 +295,38 @@
     },
     get muted() {
       return muted();
+    },
+    callText,
+    say,
+    // Speak a drawn number ("B, 7"); a ding if speech is missing or fails.
+    callNumber(n) {
+      say(callText(n));
+    },
+    music,
+    get voiceOn() {
+      return voiceOn();
+    },
+    // Wire the "Caller voice & music on this device" button. `page` keeps admin and
+    // spectate settings apart; `defaultOn` applies until the button is first used.
+    bindVoiceToggle(btn, { page = 'admin', defaultOn = true, onChange = null } = {}) {
+      voicePage = page;
+      voiceDefault = defaultOn;
+      const render = () => {
+        const on = voiceOn();
+        btn.textContent = on ? '🎙️ Caller voice & music: on' : '🎙️ Caller voice & music: off';
+        btn.title = on
+          ? 'This device calls the numbers and plays lobby music (tap to turn off)'
+          : 'Tap to call the numbers and play lobby music on this device';
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      };
+      btn.addEventListener('click', () => {
+        const on = !voiceOn();
+        writeStore(VOICE_KEY + ':' + voicePage, on ? '1' : '0');
+        if (on) Sound.unlock();
+        render();
+        if (onChange) onChange(on);
+      });
+      render();
     },
     setMuted(on) {
       writeStore(MUTE_KEY, on ? '1' : '0');
