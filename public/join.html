@@ -107,7 +107,10 @@
 
 </div>
 
+<button class="mute-fab" id="muteBtn" type="button"></button>
+<script src="/sounds.js"></script>
 <script>
+Sound.bindMuteButton(document.getElementById('muteBtn'));
 let joinedCode = null;
 let joinedName = null;
 
@@ -176,6 +179,7 @@ function showNameScreen() {
 }
 
 document.getElementById('submitNameBtn').addEventListener('click', async () => {
+  Sound.unlock(); // the Join tap unlocks sound for the lobby (must run inside the tap)
   const name = document.getElementById('nameInput').value.trim();
   if (!name) { showError('nameError', 'Enter your name first.'); return; }
 
@@ -248,17 +252,31 @@ function renderLobbyNames(players) {
 
 // ---------- SSE — redirect when game starts ----------
 let es = null;
+let seenLobby = false;
+let lobbyCount = 0;
+let redirecting = false;
 function connectEvents() {
   if (es) return;
   es = new EventSource('/api/events');
   es.onmessage = (e) => {
     const state = JSON.parse(e.data);
     if (state.active) {
-      // Game started — go to player screen
-      location.href = '/player';
+      // Game started — give the start cue, then go to the player screen.
+      // Only cue if we watched the lobby here (not when reloading into a running game).
+      if (redirecting) return;
+      redirecting = true;
+      if (seenLobby) {
+        if (state.soundMode === 'remote') Sound.play('start');
+        else Sound.vibrate([80, 60, 160]);
+      }
+      setTimeout(() => { location.href = '/player'; }, seenLobby ? 800 : 0);
       return;
     }
     if (state.status === 'lobby' && document.getElementById('lobbyScreen').style.display === 'block') {
+      const count = (state.players || []).length;
+      if (seenLobby && count > lobbyCount && state.soundMode === 'remote') Sound.play('join');
+      seenLobby = true;
+      lobbyCount = count;
       renderLobbyNames(state.players || []);
     }
   };
