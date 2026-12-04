@@ -23,7 +23,15 @@ async function api(method, path, body) {
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
-  return { status: res.status, json: await res.json() };
+  const text = await res.text();
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // Keep the status visible instead of failing with a JSON SyntaxError.
+    json = { nonJson: text.slice(0, 200) };
+  }
+  return { status: res.status, json };
 }
 
 async function openLobby() {
@@ -150,4 +158,83 @@ test('public state does not include tickets or marks', async () => {
   assert.equal(p.ticket, undefined);
   assert.equal(p.marks, undefined);
   assert.equal(json.joinCode, undefined);
+});
+
+test('2 Lines cannot be claimed before 1 Line, even with two full lines', async () => {
+  const code = await openLobby();
+  const { json: ann } = await api('POST', '/api/join', { code, name: 'Ann' });
+  await api('POST', '/api/game/start');
+  const id = ann.playerId;
+  await drawUntilCalled(ann.ticket, [...ROW0, ...ROW1]);
+  await markAll(id, [...ROW0, ...ROW1]);
+  assert.equal((await api('POST', '/api/claim', { playerId: id, tier: 'line2' })).status, 400);
+  assert.equal((await api('POST', '/api/claim', { playerId: id, tier: 'line1' })).status, 200);
+  assert.equal((await api('POST', '/api/claim', { playerId: id, tier: 'line2' })).status, 200);
+});
+
+test('mark: unknown player, before start, FREE cell, toggle off, and bad coordinates', async () => {
+  const code = await openLobby();
+  const { json: ann } = await api('POST', '/api/join', { code, name: 'Ann' });
+  const id = ann.playerId;
+  assert.equal((await api('POST', '/api/mark', { playerId: id, row: 0, col: 0 })).status, 400, 'before start');
+  await api('POST', '/api/game/start');
+  assert.equal((await api('POST', '/api/mark', { playerId: 'nobody', row: 0, col: 0 })).status, 404);
+
+  const free = await api('POST', '/api/mark', { playerId: id, row: 2, col: 2 });
+  assert.equal(free.status, 200);
+  assert.deepEqual(free.json.marks, ['2-2']);
+
+  await drawUntilCalled(ann.ticket, [[0, 0]]);
+  assert.ok((await api('POST', '/api/mark', { playerId: id, row: 0, col: 0 })).json.marks.includes('0-0'));
+  assert.ok(!(await api('POST', '/api/mark', { playerId: id, row: 0, col: 0 })).json.marks.includes('0-0'), 'second tap unmarks');
+
+  for (const [row, col] of [[9, 0], [-1, 0], [0, 5], [undefined, 0], ['0', 0], [1.5, 0]]) {
+    const res = await api('POST', '/api/mark', { playerId: id, row, col });
+    assert.equal(res.status, 400, `row=${row} col=${col}`);
+  }
+});
+
+test('player list needs the join code (any case)', async () => {
+  const code = await openLobby();
+  await api('POST', '/api/join', { code, name: 'Ann' });
+  assert.equal((await api('GET', '/api/game/players')).status, 403);
+  assert.equal((await api('GET', '/api/game/players?code=WRONG1')).status, 403);
+  const ok = await api('GET', `/api/game/players?code=${code.toLowerCase()}`);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json.players.map((p) => p.name), ['Ann']);
+});
+
+test('no game: join is 404, draw is 400; unknown player cannot claim', async () => {
+  await api('POST', '/api/game/reset');
+  assert.equal((await api('POST', '/api/join', { code: 'ABCDEF', name: 'Ann' })).status, 404);
+  assert.equal((await api('POST', '/api/draw')).status, 400);
+
+  const code = await openLobby();
+  await api('POST', '/api/join', { code, name: 'Ann' });
+  assert.equal((await api('POST', '/api/draw')).status, 400, 'draw before start');
+  await api('POST', '/api/game/start');
+  assert.equal((await api('POST', '/api/claim', { playerId: 'nobody', tier: 'line1' })).status, 404);
+});
+
+test('a game holds at most 50 players', async () => {
+  const code = await openLobby();
+  for (let i = 1; i <= 50; i++) {
+    assert.equal((await api('POST', '/api/join', { code, name: `P${i}` })).status, 200);
+  }
+  const full = await api('POST', '/api/join', { code, name: 'P51' });
+  assert.equal(full.status, 400);
+  assert.match(full.json.error, /full/i);
+});
+
+test('pages are served, and paths outside public/ are not', async () => {
+  for (const page of ['/', '/admin', '/join', '/player', '/spectate', '/guide']) {
+    const res = await fetch(base + page);
+    assert.equal(res.status, 200, page);
+    assert.match(res.headers.get('content-type'), /text\/html/);
+  }
+  for (const evil of ['/..%2fserver.js', '/../server.js', '/%2e%2e/server.js']) {
+    const res = await fetch(base + evil);
+    const body = await res.text();
+    assert.ok(!body.includes('require(\'http\')'), `${evil} leaked server.js`);
+  }
 });
