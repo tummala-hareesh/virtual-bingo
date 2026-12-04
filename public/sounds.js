@@ -8,12 +8,47 @@
   let ctx = null;
   let master = null;
   const unlockListeners = [];
+  const stateWatchers = [];
+
+  // localStorage can throw (private mode, blocked storage): treat that as "not muted".
+  function readStore(key) {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+  function writeStore(key, value) {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function running() {
+    return !!ctx && ctx.state === 'running';
+  }
+
+  // Runs whenever the audio state changes: on unlock, and when iOS pauses audio
+  // ("interrupted"/"suspended") after a screen lock, a call or switching apps.
+  function stateChanged() {
+    if (running()) while (unlockListeners.length) unlockListeners.shift()();
+    stateWatchers.forEach((fn) => fn(running()));
+  }
 
   function audioContext() {
     if (ctx) return ctx;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     ctx = new AC();
+    if (ctx.addEventListener) ctx.addEventListener('statechange', stateChanged);
+    // iOS 17+: play through the ring/silent switch like a game, not like a ringtone.
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = 'playback';
+    } catch {
+      /* ignore */
+    }
     master = ctx.createGain();
     master.gain.value = 0.5;
     master.connect(ctx.destination);
@@ -82,28 +117,43 @@
   };
 
   function muted() {
-    return localStorage.getItem(MUTE_KEY) === '1';
+    return readStore(MUTE_KEY) === '1';
   }
 
   const Sound = {
     // Call from inside a tap/click handler. Safe to call many times.
+    // Returns a promise that settles once the browser has (or has not) allowed audio.
     unlock() {
       const c = audioContext();
-      if (!c) return;
-      if (c.state === 'suspended') c.resume();
+      if (!c) return Promise.resolve(false);
       // A silent blip finishes the unlock on older iOS Safari.
       tone(440, 0, 0.01, { vol: 0.0002 });
-      while (unlockListeners.length) unlockListeners.shift()();
+      if (c.state === 'running') return Promise.resolve(true);
+      return Promise.resolve(c.resume())
+        .catch(() => {})
+        .then(() => {
+          stateChanged();
+          return running();
+        });
     },
     get unlocked() {
-      return !!ctx && ctx.state === 'running';
+      return running();
     },
+    // fn runs once, the first time audio is actually running.
     onUnlock(fn) {
-      if (this.unlocked) fn();
+      if (running()) fn();
       else unlockListeners.push(fn);
     },
+    // Show a "tap for sound" element while audio is off; hide it while audio runs.
+    bindChip(el) {
+      const render = (on) => {
+        el.style.display = on ? 'none' : '';
+      };
+      stateWatchers.push(render);
+      render(running());
+    },
     play(name) {
-      if (muted() || !ctx || ctx.state !== 'running' || !SOUNDS[name]) return;
+      if (muted() || !running() || !SOUNDS[name]) return;
       try {
         SOUNDS[name]();
       } catch (e) {
@@ -119,7 +169,7 @@
       return muted();
     },
     setMuted(on) {
-      localStorage.setItem(MUTE_KEY, on ? '1' : '0');
+      writeStore(MUTE_KEY, on ? '1' : '0');
     },
     // Wire a button that toggles mute and shows 🔊 / 🔇.
     bindMuteButton(btn) {

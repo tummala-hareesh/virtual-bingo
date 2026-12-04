@@ -642,9 +642,8 @@ label { font-size: 13px; color: var(--text-dim); font-weight: 600; }
 /* "Tap for sound" chip shown until the page's audio is unlocked */
 .sound-chip {
   position: fixed;
-  left: 50%;
+  left: 14px;
   bottom: 14px;
-  transform: translateX(-50%);
   z-index: 50;
   border: none;
   border-radius: 999px;

@@ -77,7 +77,7 @@
 // Sound: a new page needs its own tap before phones allow audio.
 Sound.bindMuteButton(document.getElementById('muteBtn'));
 document.addEventListener('click', () => Sound.unlock(), true);
-Sound.onUnlock(() => { document.getElementById('soundChip').style.display = 'none'; });
+Sound.bindChip(document.getElementById('soundChip'));
 let soundMode = 'room';
 
 const playerId = localStorage.getItem('bingoPlayerId');

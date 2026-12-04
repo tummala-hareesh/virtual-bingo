@@ -472,16 +472,24 @@ const soundModeSel = document.getElementById('soundMode');
 Sound.bindMuteButton(muteBtn);
 // Any tap on the page unlocks audio (Open Lobby, Start, Draw, or the chip itself).
 document.addEventListener('click', () => Sound.unlock(), true);
-Sound.onUnlock(() => { soundChip.style.display = 'none'; });
+Sound.bindChip(soundChip);
 
+let soundModeBusy = false;
 soundModeSel.addEventListener('change', async () => {
-  const res = await fetch('/api/game/sound-mode', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ soundMode: soundModeSel.value }),
-  });
-  // No game yet is fine: the choice is sent when the lobby opens.
-  if (!res.ok && res.status !== 409) showToast('Could not change the sound mode.');
+  soundModeBusy = true;
+  try {
+    const res = await fetch('/api/game/sound-mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ soundMode: soundModeSel.value }),
+    });
+    // 409 = no game yet, which is fine: the choice is sent when the lobby opens.
+    if (!res.ok && res.status !== 409) showToast('Could not change the sound mode.');
+  } catch {
+    showToast('Could not change the sound mode.');
+  } finally {
+    soundModeBusy = false;
+  }
 });
 
 // Play join / start sounds by comparing each update with the previous one.
@@ -489,7 +497,8 @@ let lastSoundState = null;
 function soundsForState(state) {
   const prev = lastSoundState;
   lastSoundState = { id: state.id, status: state.status, players: (state.players || []).length };
-  if (state.soundMode) soundModeSel.value = state.soundMode;
+  // Don't overwrite the picker while the host is changing it.
+  if (state.soundMode && !soundModeBusy && document.activeElement !== soundModeSel) soundModeSel.value = state.soundMode;
   if (!prev || prev.id !== state.id) return; // first update or a new game: nothing to announce
   if (lastSoundState.players > prev.players) Sound.play('join');
   if (prev.status === 'lobby' && state.status === 'active') Sound.play('start');
