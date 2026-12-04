@@ -70,7 +70,16 @@
   <div class="toast" id="toast"></div>
 </div>
 
+<button class="sound-chip" id="soundChip" type="button">🔊 Tap for sound</button>
+<button class="mute-fab" id="muteBtn" type="button"></button>
+<script src="/sounds.js"></script>
 <script>
+// Sound: a new page needs its own tap before phones allow audio.
+Sound.bindMuteButton(document.getElementById('muteBtn'));
+document.addEventListener('click', () => Sound.unlock(), true);
+Sound.onUnlock(() => { document.getElementById('soundChip').style.display = 'none'; });
+let soundMode = 'room';
+
 const playerId = localStorage.getItem('bingoPlayerId');
 const playerName = localStorage.getItem('bingoPlayerName');
 const CACHE_KEY = 'bingoTicketCache';
@@ -153,8 +162,13 @@ function checkForNewWins(w) {
   ['line1', 'line2', 'fullHouse'].forEach((tier) => {
     const prev = knownWinners[tier];
     const now = w[tier];
-    if (now && (!prev || prev.playerId !== now.playerId)) {
+    if (now && (!prev || prev.name !== now.name)) {
       celebrateBroadcast(tier, now.name);
+      // Your own win always gets the fanfare. Someone else's: fanfare when playing
+      // remotely, a buzz in the same room (the host/TV speaker plays it there).
+      const mine = !!playerName && now.name === playerName;
+      if (mine || soundMode === 'remote') Sound.play(tier);
+      else Sound.vibrate(200);
     }
   });
   knownWinners = { ...w };
@@ -405,6 +419,7 @@ function connectEvents() {
   es.onmessage = (e) => {
     const state = JSON.parse(e.data);
     if (!state.active) return;
+    soundMode = state.soundMode || 'room';
     const isNewDraw = state.drawn.length > drawnList.length;
     drawnSet = new Set(state.drawn);
     drawnList = state.drawn;
