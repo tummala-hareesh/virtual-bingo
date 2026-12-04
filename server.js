@@ -321,6 +321,10 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: 'Please enter your name.' });
         return;
       }
+      if (name.length > 30) {
+        sendJson(res, 400, { error: 'Please use a name of 30 characters or fewer.' });
+        return;
+      }
       if (game.status !== 'lobby') {
         sendJson(res, 400, { error: 'The game has already started. Ask your host to start a new game.' });
         return;

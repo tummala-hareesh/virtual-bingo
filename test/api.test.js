@@ -273,3 +273,9 @@ test('bad or null JSON bodies never cause a 500 on open or sound-mode', async ()
   assert.equal(await raw('/api/game/sound-mode', 'null'), 400);
   assert.equal(await raw('/api/game/sound-mode', '{not json'), 400);
 });
+
+test('names longer than 30 characters are refused (the join form already limits to 30)', async () => {
+  const code = await openLobby();
+  assert.equal((await api('POST', '/api/join', { code, name: 'x'.repeat(31) })).status, 400);
+  assert.equal((await api('POST', '/api/join', { code, name: 'y'.repeat(30) })).status, 200);
+});
