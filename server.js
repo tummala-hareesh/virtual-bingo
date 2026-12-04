@@ -234,6 +234,16 @@ function readBody(req) {
   });
 }
 
+// Optional JSON body: a missing, null or malformed body reads as {} instead of throwing.
+async function readOptionalBody(req) {
+  try {
+    const body = await readBody(req);
+    return body && typeof body === 'object' ? body : {};
+  } catch {
+    return {};
+  }
+}
+
 function sendJson(res, status, obj) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(obj));
@@ -269,7 +279,7 @@ const server = http.createServer(async (req, res) => {
 
     // ----- Open lobby (Sprint B) -----
     if (pathname === '/api/game/open' && req.method === 'POST') {
-      const body = await readBody(req);
+      const body = await readOptionalBody(req);
       openLobby(body.soundMode);
       broadcast();
       sendJson(res, 200, { ok: true, joinCode: game.joinCode, gameId: game.id });
@@ -278,13 +288,13 @@ const server = http.createServer(async (req, res) => {
 
     // ----- Change who plays sounds -----
     if (pathname === '/api/game/sound-mode' && req.method === 'POST') {
-      const body = await readBody(req);
+      const body = await readOptionalBody(req);
       if (!game) {
-        sendJson(res, 400, { error: 'No active game.' });
+        sendJson(res, 409, { error: 'No game yet. The sound mode is sent when the lobby opens.' });
         return;
       }
       if (!SOUND_MODES.includes(body.soundMode)) {
-        sendJson(res, 400, { error: 'Sound mode must be "room" or "remote".' });
+        sendJson(res, 400, { error: `Sound mode must be one of: ${SOUND_MODES.join(', ')}.` });
         return;
       }
       game.soundMode = body.soundMode;

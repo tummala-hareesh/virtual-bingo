@@ -481,7 +481,7 @@ soundModeSel.addEventListener('change', async () => {
     body: JSON.stringify({ soundMode: soundModeSel.value }),
   });
   // No game yet is fine: the choice is sent when the lobby opens.
-  if (!res.ok && res.status !== 400) showToast('Could not change the sound mode.');
+  if (!res.ok && res.status !== 409) showToast('Could not change the sound mode.');
 });
 
 // Play join / start sounds by comparing each update with the previous one.
